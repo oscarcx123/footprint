@@ -40,7 +40,7 @@ function populateYearFilter(visits) {
   while (sel.options.length > 1) sel.remove(1);
   arr.forEach(y => { const o = document.createElement('option'); o.value = y; o.textContent = y; sel.appendChild(o); });
   sel.value = currentYearFilter;
-  sel.onchange = ()=>{ currentYearFilter = sel.value; recomputeVisitedPrefectures(); for (const id of Object.keys(countryLayers)) if (map.hasLayer(countryLayers[id])) { if (id.endsWith('_pref')) countryLayers[id].setStyle(stylePrefectureFeature); else countryLayers[id].setStyle(styleFeature); } };
+  sel.onchange = ()=>{ currentYearFilter = sel.value; recomputeVisitedPrefectures(); for (const id of Object.keys(countryLayers)) if (map.hasLayer(countryLayers[id])) { if (id.endsWith('_pref')) countryLayers[id].setStyle(stylePrefectureFeature); else countryLayers[id].setStyle(styleFeature); } updateStatCounts(); };
 }
 
 async function loadGeo() {
@@ -130,7 +130,7 @@ function populateCountryFilter(sources) {
   sources.filter(s => !s.id.endsWith('_pref')).forEach(s => {
     const o = document.createElement('option'); o.value = s.id; o.textContent = s.name || s.id; sel.appendChild(o);
   });
-  sel.onchange = ()=>{ currentCountryFilter = sel.value; updateVisibleLayers(); };
+  sel.onchange = ()=>{ currentCountryFilter = sel.value; updateVisibleLayers(); updateStatCounts(); };
   sel.value = currentCountryFilter;
 }
 
@@ -151,6 +151,70 @@ function recomputeVisitedPrefectures() {
     const pref = municipalityToPrefecture[mid];
     if (pref) visitedPrefectures.add(pref);
   }
+}
+
+// Inject 已走过 / 待探索 count placeholders into the legend, right after each label.
+// Built entirely from JS so index.html does not need to be modified.
+function initStatCounts() {
+  const legend = document.getElementById('legend');
+  if (!legend) return;
+  const makeSpan = (id) => {
+    const s = document.createElement('span');
+    s.id = id;
+    s.textContent = '(0)';
+    s.style.cssText = 'margin-left:4px;color:#555;white-space:nowrap';
+    return s;
+  };
+  const visitedSpan = makeSpan('visitedCount');
+  const unvisitedSpan = makeSpan('unvisitedCount');
+  let doneVisited = false, doneUnvisited = false;
+  for (const node of Array.from(legend.childNodes)) {
+    if (node.nodeType !== 3) continue; // text nodes only
+    const t = node.textContent || '';
+    if (!doneVisited && t.indexOf('已走过') !== -1) {
+      legend.insertBefore(visitedSpan, node.nextSibling);
+      doneVisited = true;
+    } else if (!doneUnvisited && t.indexOf('待探索') !== -1) {
+      legend.insertBefore(unvisitedSpan, node.nextSibling);
+      doneUnvisited = true;
+    }
+    if (doneVisited && doneUnvisited) break;
+  }
+  // Fallback: append at the end if the labels were not found
+  if (!doneVisited) legend.appendChild(visitedSpan);
+  if (!doneUnvisited) legend.appendChild(unvisitedSpan);
+}
+
+// Recompute 已走过 / 待探索 counts for the currently visible layers and refresh the display.
+// Japan switches between prefecture (zoom < 7) and municipality layers automatically, so this
+// follows the currently displayed layers: prefecture counts use visitedPrefectures, while
+// municipality counts use per-feature visit records.
+function updateStatCounts() {
+  let visited = 0;
+  let total = 0;
+  for (const id of Array.from(displayedCountryIds)) {
+    const layer = countryLayers[id];
+    if (!layer) continue;
+    const isPref = id.endsWith('_pref');
+    const features = layer.getLayers ? layer.getLayers() : [];
+    total += features.length;
+    for (const l of features) {
+      const p = l.feature && l.feature.properties;
+      if (!p) continue;
+      if (isPref) {
+        const prefName = p.N03_001 || p.name || p.NAME || null;
+        if (prefName && visitedPrefectures.has(prefName)) visited++;
+      } else {
+        const fid = getFeatureId(p);
+        const visit = (VISITS_DATA && fid) ? VISITS_DATA[fid] : null;
+        if (isVisitedForFilter(visit)) visited++;
+      }
+    }
+  }
+  const visitedEl = document.getElementById('visitedCount');
+  const unvisitedEl = document.getElementById('unvisitedCount');
+  if (visitedEl) visitedEl.textContent = '(' + visited + ')';
+  if (unvisitedEl) unvisitedEl.textContent = '(' + Math.max(0, total - visited) + ')';
 }
 
 function stylePrefectureFeature(feature) {
@@ -215,7 +279,7 @@ function updateVisibleLayers(skipFit) {
 
 // Update JP layer visibility on zoom changes (switch municipality <-> prefecture)
 // Pass skipFit=true so changing zoom level does not trigger fitBounds and reset the view
-map.on('zoomend', ()=>{ updateVisibleLayers(true); });
+map.on('zoomend', ()=>{ updateVisibleLayers(true); updateStatCounts(); });
 
 async function renderGeo() {
   // 并行加载 geo 和 visits
@@ -273,6 +337,7 @@ async function renderGeo() {
   // Compute prefecture-level visited state from municipality visits
   recomputeVisitedPrefectures();
   updateVisibleLayers();
+  updateStatCounts();
 }
 
 function getFeatureId(p) {
@@ -410,4 +475,5 @@ function zoomToFeature(e) {
 }
 
 // Start rendering multi-country geo data
+initStatCounts();
 renderGeo();
