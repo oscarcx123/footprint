@@ -6,7 +6,10 @@ const mime = {
 };
 
 const root = path.join(__dirname, '..');
-const port = process.env.PORT || 3000;
+const data = process.env.MAP_VISITS || path.join(root,'data','visits.json');
+const dist = process.env.MAP_DIST || path.join(root,'dist');
+const preview = process.argv.includes('--preview');
+const port = process.env.PORT || (preview ? 8080 : 3000);
 
 function isLocalAddress(addr) {
   return addr === '::1' || addr === '127.0.0.1' || addr === '::ffff:127.0.0.1';
@@ -15,8 +18,10 @@ function isLocalAddress(addr) {
 const server = http.createServer((req, res) => {
   const { method, url } = req;
   // Save endpoint
-  if (method === 'POST' && url === '/save-visits') {
-    if (!isLocalAddress(req.socket.remoteAddress)) {
+  if (!preview && method === 'POST' && url === '/save-visits') {
+    if (!isLocalAddress(req.socket.remoteAddress) ||
+        !['127.0.0.1','localhost'].some(host => req.headers.origin === 'http://' + host + ':' + port) ||
+        req.headers['content-type'] !== 'application/json') {
       res.writeHead(403, {'Content-Type':'application/json'});
       res.end(JSON.stringify({ error: 'Forbidden' }));
       return;
@@ -27,7 +32,7 @@ const server = http.createServer((req, res) => {
       try {
         const json = JSON.parse(body);
         if (!json || typeof json !== 'object') throw new Error('Invalid');
-        const dest = path.join(root, 'data', 'visits.json');
+        const dest = data;
         const bak = dest + '.bak.' + Date.now();
         fs.copyFileSync(dest, bak);
         fs.writeFileSync(dest, JSON.stringify(json, null, 2), 'utf8');
@@ -55,11 +60,14 @@ const server = http.createServer((req, res) => {
   }
 
   // Serve static files under project root
-  let f = url === '/' ? '/editor.html' : url;
-  const filePath = path.join(root, f);
-  if (!filePath.startsWith(root)) {
-    res.writeHead(400); res.end('Bad request');
-    return;
+  const f = url === '/' ? (preview ? '/index.html' : '/editor.html') : url;
+  if (preview && (method === 'POST' || f === '/editor.html')) {
+    res.writeHead(404); res.end(); return;
+  }
+  const filePath = !preview && f === '/data/visits.json' ? data :
+    f === '/editor.html' ? path.join(root,'editor.html') : path.join(dist,f);
+  if (f !== '/data/visits.json' && f !== '/editor.html' && !filePath.startsWith(dist + path.sep)) {
+    res.writeHead(403); res.end(); return;
   }
   fs.stat(filePath, (err, stat) => {
     if (err || !stat.isFile()) {
@@ -73,5 +81,5 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(port, '127.0.0.1', () => {
-  console.log('Editor server listening at http://127.0.0.1:' + port);
+  console.log('Map server listening at http://127.0.0.1:' + port);
 });

@@ -1,43 +1,17 @@
-const fs = require('fs');
-const path = require('path');
-
-const outDir = path.join(__dirname, 'dist');
-if (!fs.existsSync(outDir)) fs.mkdirSync(outDir);
-
-// Copy data/visits.json to the dist folder (serve as a static JSON file)
-const dataSrc = path.join(__dirname, 'data', 'visits.json');
-const dataDstDir = path.join(outDir, 'data');
-if (!fs.existsSync(dataDstDir)) fs.mkdirSync(dataDstDir, { recursive: true });
-try { fs.copyFileSync(dataSrc, path.join(dataDstDir, 'visits.json')); } catch (e) { /* ignore missing data */ }
-
-// copy static files
-const copy = (p) => {
-  const src = path.join(__dirname, p);
-  const dst = path.join(outDir, p);
-  const dir = path.dirname(dst);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  fs.copyFileSync(src, dst);
-};
-
-// Stop shipping the local editor (it's been removed) and ensure the GeoJSON/TopoJSON is copied
-['index.html','src/main.js'].forEach(p => { try { copy(p); } catch (e) { /* ignore missing optional files */ } });
-
-// Recursively copy geojson/ folder if present
-const geoSrcDir = path.join(__dirname, 'geojson');
-function copyDir(srcDir, dstDir) {
-  if (!fs.existsSync(srcDir)) return;
-  if (!fs.existsSync(dstDir)) fs.mkdirSync(dstDir, { recursive: true });
-  for (const name of fs.readdirSync(srcDir)) {
-    const srcPath = path.join(srcDir, name);
-    const dstPath = path.join(dstDir, name);
-    const stat = fs.statSync(srcPath);
-    if (stat.isDirectory()) copyDir(srcPath, dstPath);
-    else fs.copyFileSync(srcPath, dstPath);
-  }
+const fs = require('node:fs');
+const path = require('node:path');
+const out = process.env.MAP_DIST || path.join(__dirname, 'dist');
+for (const file of ['index.html', 'src/main.js', 'geojson']) {
+  fs.cpSync(path.join(__dirname, file), path.join(out, file), {recursive:true});
 }
-copyDir(geoSrcDir, path.join(outDir, 'geojson'));
-// Also copy optional manifest.json alongside
-try { copy('geojson/manifest.json'); } catch (e) { /* ignore */ }
+fs.mkdirSync(path.join(out,'data'), {recursive:true});
+fs.copyFileSync(process.env.MAP_VISITS || path.join(__dirname,'data/visits.json'), path.join(out,'data/visits.json'));
 
-
-console.log('Built to dist/');
+const topology = JSON.parse(fs.readFileSync(path.join(__dirname,'geojson/jp_municipalities.topojson')));
+const index = {};
+for (const {properties:p} of Object.values(topology.objects)[0].geometries) {
+  if (!p.N03_007) continue;
+  if (!p.N03_001 || (index[p.N03_007] && index[p.N03_007] !== p.N03_001)) throw Error('Invalid prefecture');
+  index[p.N03_007] = p.N03_001;
+}
+fs.writeFileSync(path.join(out,'geojson/jp_index.json'), JSON.stringify(index));

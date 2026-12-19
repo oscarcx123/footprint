@@ -10,6 +10,7 @@
     #controls { position: absolute; top: 8px; left: 8px; right: auto; z-index: 1000; background: rgba(255,255,255,0.9); padding:8px; border-radius:6px }
     /* Hide the attribution flag element (some Leaflet builds add this with a class) */
     .leaflet-attribution-flag { display: none !important; }
+  button {margin-top:10px;padding:10px 20px;border:0;border-radius:8px} #zoom {background:#234860;color:white}
   </style>
 </head>
 <body>
@@ -20,13 +21,17 @@
     <select id="countryFilter"><option value="all">全部</option></select>
     <div id="legend" style="margin-top:8px;font-size:13px">
       <span style="display:inline-block;width:12px;height:12px;background:#d9534f;margin-right:6px;border:1px solid #000;vertical-align:middle"></span> 已走过
-      <span style="display:inline-block;width:12px;height:12px;background:#3388ff;margin-left:10px;margin-right:6px;border:1px solid #000;vertical-align:middle"></span> 待探索
+      <span style="display:inline-block;width:12px;height:12px;background:#3388ff;margin-left:10px;margin-right:6px;border:1px solid #000;vertical-align:middle"></span> 待探索<div id="stats" style="white-space:pre-line;line-height:1.6;margin-top:6px"></div>
     </div>
   </div>
   <div id="map"></div>
+  <aside hidden id="card" style="position:absolute;bottom:24px;left:4%;right:4%;z-index:1100;background:white;padding:16px;border-radius:14px;box-shadow:0 4px 24px #0003">
+    <div id="detail"></div><button id="zoom">放大</button> <button id="close">关闭</button>
+  </aside>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="https://unpkg.com/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
   <script src="src/main.js"></script>
 </body>
 </html>
+

@@ -6,62 +6,18 @@
 
 前阵子刷到了例如中国制霸（省级行政区），日本経県値（都道府県）等记录足迹的地图。但两者都是基于各国的一级行政区，个人总感觉颗粒度不够细。中国地级市的制霸地图其实已经有成熟的产品，主流几个地图app都提供地级市甚至街道层级的足迹功能。相比之下，基于日本二级行政区（市区町村）的足迹地图几乎不存在。更不用说同时支持多个国家地区的足迹地图。
 
-## 支持地区
+## 使用说明
 
-目前支持日本的 `都道府県` 、 `市区町村` 与中国的 `地级市`（仓库中包含 `geojson/jp_municipalities.topojson` 与 `geojson/cn_municipalities.topojson`）。网站会在加载时检查 `geojson/manifest.json`（可选），若存在则按 manifest 中的条目自动填充国家/地区菜单，便于未来扩展其他国家。
+使用 Node 24 执行 npm run build，再用静态服务器托管 dist（例如 npm start）。双击 launcher.bat 展示，editor.bat 编辑。两者只需 Node.js 和 npm，无需安装依赖。地图依赖在线 Leaflet、TopoJSON 和 OpenStreetMap。
 
-如果你希望无缝支持新国家地区，请在 `geojson/` 下添加对应的 topojson 文件并在 `geojson/manifest.json` 中登记新条目（如下）：
+npm run editor 启动本地编辑器，访问 http://127.0.0.1:3000/editor.html 。编辑时始终显示市区町村。展示时第 7 级以下自动按都道府县汇总。多个日期用英文逗号分隔，清空日期和备注后保存即删除。保存保留最近三份备份。仅在一个窗口编辑。
 
-```json
-[
-  {"id": "cn", "name": "中国", "file": "cn_municipalities.topojson"},
-  {"id": "jp", "name": "日本", "file": "jp_municipalities.topojson"},
-  {"id": "us", "name": "美国", "file": "us_states.topojson"}
-]
-```
+展示和编辑共用 src/main.js。展示页按年份筛选日期，备注属于整条记录，无日期记录只在全部年份显示。手机点击查看详情。当前支持中国和日本，更新 geojson 边界后重新构建以生成日本索引。直接托管源码目录缺少索引。
 
-注：manifest 是可选文件；如未提供，系统会尝试查找内置候选文件 `cn` 与 `jp`
+本仓库只放示例。MAP_VISITS 和 MAP_DIST 可指定外部数据文件和输出目录的绝对路径。仅发布干净构建的 dist，静态站点的完整数据和备注可下载。编辑页和保存服务不随站点发布。
 
 
-## 快速开始
-
-1. 安装依赖（仅用于本地工具）：
-
-```bash
-npm install
-```
-
-2. 构建（生成 `dist/`）：
-
-```bash
-npm run build
-```
-
-3. 本地预览 `dist/`：
-
-```bash
-npm run start
-# 打开 http://localhost:8080
-```
-
-项目在 `dist/` 中以静态文件方式提供 `data/visits.json`（构建时会把 `data/visits.json` 复制到 `dist/data/visits.json`）。请注意：`visits.json` 是公开可读的静态文件，适合用于公开的旅行记录展示。
-
-## 编辑与保存
-
-启动本地编辑器服务器：
-
-```bash
-npm run editor
-# 或 node scripts/editor_server.js
-```
-
-打开编辑器： `http://127.0.0.1:3000/editor.html`
-
-点击地图区块，编辑 **Dates / Note**，点击 **保存**。若将 `Dates` 与 `Note` 都清空则会删除该条目
-
-服务器会在写入前自动备份旧文件（最多保留 **3 个** 最近的备份）。
-
-注意：`editor.html` **不会** 被打包到 `dist/`，因此不会被部署到 GitHub Pages（仅本地使用）。
+构建后运行 node test.cjs 验证两种模式。
 
 ## 参考规则
 
@@ -97,29 +53,6 @@ npm run editor
 * `name`：仅用于可读性（显示在编辑器与 tooltip）并不会覆盖 GeoJSON 的官方名称
 * `dates`：数组，记录多次访问；年份筛选会匹配 `YYYY` 前缀
 * `note`：支持换行（`\n`），会在 tooltip 中换行显示
-
-## 注意事项
-
-GeoJSON / TopoJSON 数据来源：
-* [topojson/s0010/designated_city](https://github.com/smartnews-smri/japan-topography/blob/main/data/municipality/topojson/s0010/N03-21_210101_designated_city.json)
-* [GEOJSON 中国地图数据集 V1.6.3](https://geojson.cn/data/atlas/china)
-
-仓库中包含对 [Japan Topography TopoJSON](https://github.com/smartnews-smri/japan-topography) 的定制修改：
-* 把东京23区合并为一个整体（mapshaper -dissolve）
-* 移除特定争议岛屿的数据
-* 移除四个所属未定地
-* 都道府県（mapshaper simplify = 20%）
-* 市区町村（mapshaper simplify = 70%）
-
-仓库中包含对 [GEOJSON 中国地图数据集 V1.6.3](https://geojson.cn/data/atlas/china) 的定制修改：
-* 把直辖市和港澳地区分别从区级精度合并为市级（mapshaper -dissolve）
-* 地级市（mapshaper simplify = 20%）
-
-未经 mapshaper simplify 处理的 TopoJSON 文件存放在 topojson_source 文件夹下，如有需要可自取。
-
-**这些修改仅用于优化加载性能，并提升足迹记录与可视化的便利性。本仓库不保证数据的完整性、精度或与上游项目的同步更新情况，也不对地图的正确性或现实适用性作出保证。**
-
-**在公共展示、法律、行政、政策分析或其他敏感场景中使用前，请自行评估、核验并根据需要进行调整。**
 
 ## 更新记录
 
@@ -165,3 +98,15 @@ GeoJSON / TopoJSON 数据来源：
 ### 2026.01.10 V1.0.0
 
 在 Copilot 的加持下，只用半天时间就从 0 完成开发、调试并上线
+
+### Chrome 回归测试
+
+安装 Chrome 后，在公版根目录使用 PowerShell 运行以下命令。测试使用真实边界和模拟访问记录，拦截外部底图请求。
+
+```powershell
+npm install --prefix .cache/browser playwright-core leaflet@1.9.4 topojson-client@3.1.0
+$env:NODE_PATH="$PWD\.cache\browser\node_modules"
+node build.js
+node browser-test.cjs
+```
+展示和编辑地图放大到第 13 级起仅显示红蓝边界，悬停时边界加粗。区域内部仍可点击。缩回第 12 级及以下恢复填色。

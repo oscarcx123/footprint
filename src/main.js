@@ -1,479 +1,201 @@
-const DEFAULT_CENTER = [36, 115];
-const DEFAULT_ZOOM = 4;
-// Whether to auto-fit bounds on initial render. Set to false to preserve default view and avoid map "flash".
-const AUTO_FIT_ON_LOAD = false;
-let _firstUpdate = true;
+const el = id => document.getElementById(id);
+const editor = el('editor-panel');
+const country = el(editor ? 'countryFilterEditor' : 'countryFilter');
+const map = L.map('map', {zoomControl:false}).setView([36,115],4);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+  {maxZoom:19, attribution:'© OpenStreetMap'}).addTo(map);
 
-const PREFECTURE_ZOOM_THRESHOLD = 7; // zoom < 7 => show prefecture layer; >=7 => show municipalities
+let visits, index, sources, pending;
+const layers = {};
+const active = new Map();
+const dates = v => (v.dates || [v.date]).filter(Boolean);
+const key = p => p.N03_007 || p.code || p.N03_001;
+const title = p => p.fullname || p.N03_004 || p.N03_003 || p.N03_001 || p.name;
+const included = id => country.value === 'all' || country.value === id;
 
-const map = L.map('map', { zoomControl: false }).setView(DEFAULT_CENTER, DEFAULT_ZOOM);
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  maxZoom: 19,
-  attribution: '© OpenStreetMap'
-}).addTo(map);
-
-// Visits data: prefer build-time `VISITS` if present, otherwise fetch `data/visits.json` at runtime
-let VISITS_DATA = (typeof VISITS !== 'undefined') ? VISITS : null;
-let currentYearFilter = 'all';
-let geoLayer = null;
-
-async function loadVisits() {
-  if (VISITS_DATA) return VISITS_DATA;
-  try {
-    const res = await fetch('data/visits.json');
-    if (res.ok) VISITS_DATA = await res.json();
-    else VISITS_DATA = {};
-  } catch (e) { VISITS_DATA = {}; }
-  return VISITS_DATA;
+function formatDates(matching) {
+  const sorted = [...matching].sort();
+  if (sorted.length < 4) return sorted.join(', ');
+  return [sorted[0], '(' + (sorted.length - 2) + ' more)', sorted.at(-1)].join(', ');
 }
 
-function populateYearFilter(visits) {
-  const sel = document.getElementById('yearFilter');
-  if (!sel) return;
-  const years = new Set();
-  for (const k in visits) {
-    const v = visits[k];
-    const dates = getVisitDates(v);
-    for (const d of dates) if (d && /^\d{4}/.test(d)) years.add(d.slice(0,4));
+function refresh() {
+  const year = el('yearFilter')?.value || 'all';
+  active.clear();
+  for (const [id,v] of Object.entries(visits)) {
+    const matching = dates(v).filter(d => year === 'all' || d.startsWith(year));
+    if (!matching.length && !(year === 'all' && (v.name || v.note))) continue;
+    active.set(id, {date:formatDates(matching), note:v.note?.trim()});
+    const pref = index[id];
+    if (pref) active.set(pref, {});
   }
-  const arr = Array.from(years).sort();
-  while (sel.options.length > 1) sel.remove(1);
-  arr.forEach(y => { const o = document.createElement('option'); o.value = y; o.textContent = y; sel.appendChild(o); });
-  sel.value = currentYearFilter;
-  sel.onchange = ()=>{ currentYearFilter = sel.value; recomputeVisitedPrefectures(); for (const id of Object.keys(countryLayers)) if (map.hasLayer(countryLayers[id])) { if (id.endsWith('_pref')) countryLayers[id].setStyle(stylePrefectureFeature); else countryLayers[id].setStyle(styleFeature); } updateStatCounts(); };
+  for (const layer of Object.values(layers)) layer.setStyle(style);
+  showStats();
 }
 
-async function loadGeo() {
-  // Attempt to load an optional manifest for available geo sources. The manifest should be an array of objects like:
-  // [{"id":"jp","name":"日本","file":"jp_municipalities.topojson"}, {"id":"cn","name":"中国","file":"cn_municipalities.topojson"}]
-  let sources = null;
-  try {
-    const mr = await fetch('geojson/manifest.json');
-    if (mr.ok) sources = await mr.json();
-  } catch(e) {
-    // manifest optional - ignore errors
-  }
-  // Fallback built-in candidates (tries jp and cn automatically)
-  const fallback = [
-    {id:'jp', name:'日本', file:'geojson/jp_municipalities.topojson'},
-    {id:'cn', name:'中国', file:'geojson/cn_municipalities.topojson'}
-  ];
-  const tried = sources && Array.isArray(sources) ? sources.map(s => ({id:s.id||s.name, name:s.name||s.id, file:'geojson/'+(s.file||s.path||s.file)})) : fallback;
-
-  const fetchAndConvert = async (s) => {
-    try {
-      const res = await fetch(s.file);
-      if (!res.ok) return null;
-      const data = await res.json();
-      let gj = null;
-      if (data && data.type === 'Topology') {
-        if (typeof topojson === 'undefined') throw new Error('TopoJSON file detected but topojson-client is not loaded.');
-        const objNames = Object.keys(data.objects || {});
-        if (objNames.length === 0) throw new Error('TopoJSON has no objects');
-        const objName = objNames[0];
-        gj = topojson.feature(data, data.objects[objName]);
-        console.log('Loaded topojson and converted to geojson:', s.file, 'object:', objName);
-      } else if (data && (data.type === 'FeatureCollection' || data.type === 'Feature' || data.features)) {
-        gj = data;
-        console.log('Loaded geojson:', s.file);
-      }
-      if (gj && gj.type === 'FeatureCollection' && Array.isArray(gj.features)) {
-        gj.features.forEach(f => { if (!f.properties) f.properties = {}; f.properties._country = s.id; });
-        return { id: s.id, name: s.name, file: s.file, geojson: gj };
-      }
-    } catch (e) {
-      // ignore per-file errors
-    }
-    return null;
-  };
-
-  // Kick off all top-level source fetches in parallel
-  const sourcePromises = tried.map(s => fetchAndConvert(s));
-
-  // Also attempt to fetch JP prefecture topojson in parallel (optional)
-  const prefPromise = (async () => {
-    try {
-      const prefRes = await fetch('geojson/jp_prefecture.topojson');
-      if (!prefRes.ok) return null;
-      const prefData = await prefRes.json();
-      let gjpref = null;
-      if (prefData && prefData.type === 'Topology') {
-        if (typeof topojson === 'undefined') throw new Error('TopoJSON file detected but topojson-client is not loaded.');
-        const names = Object.keys(prefData.objects || {});
-        if (names.length) gjpref = topojson.feature(prefData, prefData.objects[names[0]]);
-      } else if (prefData && (prefData.type === 'FeatureCollection' || prefData.type === 'Feature' || prefData.features)) {
-        gjpref = prefData;
-      }
-      if (gjpref && gjpref.type === 'FeatureCollection' && Array.isArray(gjpref.features)) {
-        gjpref.features.forEach(f => { if (!f.properties) f.properties = {}; f.properties._country = 'jp_pref'; f.properties._layerType = 'prefecture'; });
-        return { id: 'jp_pref', name: '日本（县）', file: 'geojson/jp_prefecture.topojson', geojson: gjpref };
-      }
-    } catch (e) {
-      // ignore optional prefecture file errors
-    }
-    return null;
-  })();
-
-  const results = await Promise.all([...sourcePromises, prefPromise]);
-  const found = results.filter(r => r);
-  if (found.length === 0) throw new Error('No geojson/topojson found (looked for manifest or known files)');
-  return found;
+function showStats() {
+  if (editor) return;
+  const count = ids => ids.filter(id => active.has(id)).length + '/' + ids.length;
+  const rows = [];
+  if (included('cn')) rows.push('中国 · 市级行政区 ' + count(layers.cn.getLayers().map(l => key(l.feature.properties))));
+  if (included('jp')) rows.push('日本 · 都道府县 ' + count([...new Set(Object.values(index))]),
+    '日本 · 市区町村 ' + count(Object.keys(index)));
+  el('stats').textContent = rows.join('\n');
 }
 
-function populateCountryFilter(sources) {
-  const sel = document.getElementById('countryFilter');
-  if (!sel) return;
-  
-  // Clear existing (except first '全部')
-  while (sel.options.length > 1) sel.remove(1);
-  // Skip internal layers like 'jp_pref' – those are toggled by zoom
-  sources.filter(s => !s.id.endsWith('_pref')).forEach(s => {
-    const o = document.createElement('option'); o.value = s.id; o.textContent = s.name || s.id; sel.appendChild(o);
-  });
-  sel.onchange = ()=>{ currentCountryFilter = sel.value; updateVisibleLayers(); updateStatCounts(); };
-  sel.value = currentCountryFilter;
-}
-
-let currentCountryFilter = 'all';
-const countryLayers = {}; // id -> L.GeoJSON layer
-let displayedCountryIds = new Set();
-
-// JP municipality -> prefecture name mapping (built when JP municipalities are loaded)
-const municipalityToPrefecture = {};
-let visitedPrefectures = new Set();
-
-function recomputeVisitedPrefectures() {
-  visitedPrefectures.clear();
-  if (!VISITS_DATA) return;
-  for (const mid of Object.keys(VISITS_DATA)) {
-    const visit = VISITS_DATA[mid];
-    if (!isVisitedForFilter(visit)) continue;
-    const pref = municipalityToPrefecture[mid];
-    if (pref) visitedPrefectures.add(pref);
-  }
-}
-
-// Inject 已走过 / 待探索 count placeholders into the legend, right after each label.
-// Built entirely from JS so index.html does not need to be modified.
-function initStatCounts() {
-  const legend = document.getElementById('legend');
-  if (!legend) return;
-  const makeSpan = (id) => {
-    const s = document.createElement('span');
-    s.id = id;
-    s.textContent = '(0)';
-    s.style.cssText = 'margin-left:4px;color:#555;white-space:nowrap';
-    return s;
-  };
-  const visitedSpan = makeSpan('visitedCount');
-  const unvisitedSpan = makeSpan('unvisitedCount');
-  let doneVisited = false, doneUnvisited = false;
-  for (const node of Array.from(legend.childNodes)) {
-    if (node.nodeType !== 3) continue; // text nodes only
-    const t = node.textContent || '';
-    if (!doneVisited && t.indexOf('已走过') !== -1) {
-      legend.insertBefore(visitedSpan, node.nextSibling);
-      doneVisited = true;
-    } else if (!doneUnvisited && t.indexOf('待探索') !== -1) {
-      legend.insertBefore(unvisitedSpan, node.nextSibling);
-      doneUnvisited = true;
-    }
-    if (doneVisited && doneUnvisited) break;
-  }
-  // Fallback: append at the end if the labels were not found
-  if (!doneVisited) legend.appendChild(visitedSpan);
-  if (!doneUnvisited) legend.appendChild(unvisitedSpan);
-}
-
-// Recompute 已走过 / 待探索 counts for the currently visible layers and refresh the display.
-// Japan switches between prefecture (zoom < 7) and municipality layers automatically, so this
-// follows the currently displayed layers: prefecture counts use visitedPrefectures, while
-// municipality counts use per-feature visit records.
-function updateStatCounts() {
-  let visited = 0;
-  let total = 0;
-  for (const id of Array.from(displayedCountryIds)) {
-    const layer = countryLayers[id];
-    if (!layer) continue;
-    const isPref = id.endsWith('_pref');
-    const features = layer.getLayers ? layer.getLayers() : [];
-    total += features.length;
-    for (const l of features) {
-      const p = l.feature && l.feature.properties;
-      if (!p) continue;
-      if (isPref) {
-        const prefName = p.N03_001 || p.name || p.NAME || null;
-        if (prefName && visitedPrefectures.has(prefName)) visited++;
-      } else {
-        const fid = getFeatureId(p);
-        const visit = (VISITS_DATA && fid) ? VISITS_DATA[fid] : null;
-        if (isVisitedForFilter(visit)) visited++;
-      }
-    }
-  }
-  const visitedEl = document.getElementById('visitedCount');
-  const unvisitedEl = document.getElementById('unvisitedCount');
-  if (visitedEl) visitedEl.textContent = '(' + visited + ')';
-  if (unvisitedEl) unvisitedEl.textContent = '(' + Math.max(0, total - visited) + ')';
-}
-
-function stylePrefectureFeature(feature) {
-  const p = feature.properties || {};
-  const prefName = p.N03_001 || p.name || p.NAME || null;
-  const isVisited = prefName && visitedPrefectures.has(prefName);
-  const color = isVisited ? '#d9534f' : '#3388ff';
+let streetView = map.getZoom() >= 13;
+let hovered;
+function style(f) {
+  const visited = active.has(key(f.properties));
+  const over = hovered === f;
   return {
-    color: color,
-    weight: 1,
-    fillColor: color,
-    fillOpacity: isVisited ? 0.6 : 0.12,
-    opacity: 1
+    color:visited ? '#d9534f' : '#3388ff',
+    weight:over ? 2 : 1,
+    fill:true,
+    fillOpacity:streetView ? 0 : over ? .8 : visited ? .6 : .12
   };
 }
 
-function updateVisibleLayers(skipFit) {
-  skipFit = !!skipFit;
-  // Remove all currently displayed country layers
-  for (const id of Object.keys(countryLayers)) {
-    const layer = countryLayers[id];
-    if (map.hasLayer(layer)) map.removeLayer(layer);
+function details(p) {
+  const node = document.createElement('div');
+  node.style.cssText = 'width:max-content;white-space:normal;overflow-wrap:anywhere;max-width:min(360px,75vw);max-height:28vh;overflow:auto';
+  const heading = document.createElement('strong');
+  heading.textContent = title(p);
+  const visit = active.get(key(p));
+  const body = document.createElement('span');
+  body.style.display = 'block';
+  body.textContent = visit?.date || (visit ? '已走过' : '待探索');
+  if (visit?.date) {
+    body.style.cssText = 'display:block;font-size:.94em;font-weight:500;color:#000;line-height:1.6';
   }
-  displayedCountryIds.clear();
+  node.append(heading, '\n', body);
+  if (visit?.note) {
+    const note = document.createElement('div');
+    note.textContent = visit.note;
+    note.style.cssText = 'white-space:pre-wrap;color:#263443;font-weight:400;line-height:1.55';
+    if (visit.date) note.style.cssText += ';border-top:1px solid #dbe3eb;margin-top:5px;padding-top:5px';
+    node.append('\n', note);
+  }
+  return node;
+}
 
-  const addCountry = (id) => {
-    if (id === 'jp') {
-      // choose between municipality layer ('jp') and prefecture layer ('jp_pref') based on zoom
-      const jpLayerId = (map.getZoom() < PREFECTURE_ZOOM_THRESHOLD && countryLayers['jp_pref']) ? 'jp_pref' : 'jp';
-      if (countryLayers[jpLayerId]) { map.addLayer(countryLayers[jpLayerId]); displayedCountryIds.add(jpLayerId); }
-    } else {
-      if (countryLayers[id]) { map.addLayer(countryLayers[id]); displayedCountryIds.add(id); }
+function bind(f, layer) {
+  const p = f.properties;
+  const zoom = () => map.fitBounds(layer.getBounds(), {maxZoom:14});
+  const mobile = matchMedia('(pointer: coarse), (max-width: 700px)').matches;
+  if (!mobile) {
+    layer.bindTooltip(() => details(p));
+    layer.on('mouseover', () => {
+      hovered = f;
+      layer.setStyle(style(f));
+    });
+    layer.on('mouseout remove', () => {
+      if (hovered !== f) return;
+      hovered = null;
+      layer.setStyle(style(f));
+    });
+  }
+  layer.on('click', () => {
+    if (editor) {
+      if (!p.code && !p.N03_007) return;
+      return edit(p);
     }
-  };
-
-  if (currentCountryFilter === 'all') {
-    // add base countries (skip internal '_pref' layers)
-    for (const id of Object.keys(countryLayers)) {
-      if (id.endsWith('_pref')) continue;
-      addCountry(id);
-    }
-  } else {
-    addCountry(currentCountryFilter);
-  }
-
-  // Recompute bounds to fit visible layers (skip on first render if configured)
-  const group = L.featureGroup(Array.from(displayedCountryIds).map(id=>countryLayers[id]));
-  if (group && group.getLayers().length) {
-    if ((!_firstUpdate || AUTO_FIT_ON_LOAD) && !skipFit) {
-      map.fitBounds(group.getBounds());
-    }
-  }
-  _firstUpdate = false;
-
-  // Update styles for visible country layers
-  for (const id of Array.from(displayedCountryIds)) {
-    if (!countryLayers[id]) continue;
-    if (id.endsWith('_pref')) countryLayers[id].setStyle(stylePrefectureFeature);
-    else countryLayers[id].setStyle(styleFeature);
-  }
-}
-
-// Update JP layer visibility on zoom changes (switch municipality <-> prefecture)
-// Pass skipFit=true so changing zoom level does not trigger fitBounds and reset the view
-map.on('zoomend', ()=>{ updateVisibleLayers(true); updateStatCounts(); });
-
-async function renderGeo() {
-  // 并行加载 geo 和 visits
-  const [sources, visits] = await Promise.all([
-    loadGeo(),
-    loadVisits()
-  ]);
-
-  populateYearFilter(visits || {});
-  populateCountryFilter(sources);
-
-  // Remove any previous layers
-  if (geoLayer) { geoLayer.remove(); geoLayer = null; }
-
-  // Clear existing country layers
-  for (const k of Object.keys(countryLayers)) {
-    if (countryLayers[k]) countryLayers[k].remove();
-    delete countryLayers[k];
-  }
-
-  // Clear municipality->pref mapping
-  for (const k of Object.keys(municipalityToPrefecture)) delete municipalityToPrefecture[k];
-  visitedPrefectures.clear();
-
-  for (const s of sources) {
-    // Prefecture layers are tagged with id ending in '_pref'
-    if (s.id && s.id.endsWith('_pref')) {
-      const layer = L.geoJSON(s.geojson, {
-        style: stylePrefectureFeature,
-        onEachFeature
-      }).addTo(map);
-      countryLayers[s.id] = layer;
-    } else {
-      const layer = L.geoJSON(s.geojson, {
-        style: styleFeature,
-        onEachFeature
-      }).addTo(map);
-      countryLayers[s.id] = layer;
-
-      // JP municipality -> prefecture mapping
-      if (s.id === 'jp' && s.geojson && Array.isArray(s.geojson.features)) {
-        for (const f of s.geojson.features) {
-          const mid = getFeatureId(f.properties || {});
-          const pref =
-            (f.properties &&
-              (f.properties.N03_001 ||
-               f.properties.N03_003 ||
-               f.properties.prefecture ||
-               f.properties.name)) || null;
-          if (mid && pref) municipalityToPrefecture[mid] = pref;
-        }
-      }
-    }
-  }
-  // Compute prefecture-level visited state from municipality visits
-  recomputeVisitedPrefectures();
-  updateVisibleLayers();
-  updateStatCounts();
-}
-
-function getFeatureId(p) {
-  return p && (p.N03_007 || p.N03_003 || p.N03_004 || p.id || p.code || p.CITYCODE || p.name) || null;
-}
-function getFeatureName(p) {
-  if (!p) return 'Unnamed';
-  // Prefer `fullname` for Chinese topojson
-  if (p._country === 'cn' && p.fullname) return p.fullname;
-  // Prefer `N03_001` for Japanese Prefecture topojson
-  if (p._country === 'jp_pref' && p.N03_001) return p.N03_001;
-  // For Japanese municipalities, N03_004 (市区町村) is preferred. For 政令指定都市, N03_004 is null so use N03_003 instead. Notes: Usually N03_001 (都道府県), N03_002 (振興局 in 北海道) and N03_003 (郡) are not used.
-  if (p._country === 'jp') return p.N03_004 || p.N03_003;
-  // This is a fallback for other cases
-  return 'Unnamed';
-}
-
-// Normalize visit record: accept {date: 'YYYY-MM'} or {dates: ['YYYY-MM', ...]} and return array of date strings
-function getVisitDates(visit) {
-  if (!visit) return [];
-  if (Array.isArray(visit.dates)) return visit.dates.filter(Boolean);
-  if (typeof visit.date === 'string' && visit.date) return [visit.date];
-  return [];
-}
-
-// Determine whether a visit record should count as visited for the currently selected year filter
-function isVisitedForFilter(visit) {
-  if (!visit) return false;
-  const dates = getVisitDates(visit);
-  if (dates.length > 0) {
-    if (currentYearFilter === 'all') return true;
-    return dates.some(d => d && d.startsWith(currentYearFilter));
-  }
-  // If there are no explicit dates, consider it "visited" when not filtering by year
-  return currentYearFilter === 'all' && (visit.name || visit.note);
-}
-
-function styleFeature(feature) {
-  const id = getFeatureId(feature.properties || {});
-  const visit = (VISITS_DATA && id) ? VISITS_DATA[id] : null;
-  const isVisited = isVisitedForFilter(visit);
-  const color = isVisited ? '#d9534f' : '#3388ff';
-  return {
-    color: color,
-    weight: 1,
-    fillColor: color,
-    fillOpacity: isVisited ? 0.6 : 0.12,
-    opacity: 1
-  };
-}
-
-let currentHighlightedLayer = null;
-
-function onEachFeature(feature, layer) {
-  layer.on({
-    mouseover(e) { highlightFeature(e); },
-    mouseout(e) { resetHighlight(e); },
-    click(e) { zoomToFeature(e); }
+    if (!mobile) return zoom();
+    el('detail').replaceChildren(details(p));
+    el('card').hidden = false;
+    el('zoom').onclick = () => { hide(); zoom(); };
   });
 }
 
-function highlightFeature(e) {
-  const layer = e.target;
-  // If another layer is currently highlighted, reset it first to avoid stale highlights
-  if (currentHighlightedLayer && currentHighlightedLayer !== layer) {
-    const p = currentHighlightedLayer.feature && currentHighlightedLayer.feature.properties;
-    const cid = p && p._country;
-    if (cid && countryLayers[cid] && countryLayers[cid].resetStyle) {
-      countryLayers[cid].resetStyle(currentHighlightedLayer);
-    } else {
-      if (p && p._layerType === 'prefecture') currentHighlightedLayer.setStyle(stylePrefectureFeature(currentHighlightedLayer.feature));
-      else currentHighlightedLayer.setStyle(styleFeature(currentHighlightedLayer.feature));
-    }
-    if (currentHighlightedLayer.closeTooltip) currentHighlightedLayer.closeTooltip();
-  }
-  
-  currentHighlightedLayer = layer;
-  // stronger border and visible fill highlight; bring to front for visibility
-  layer.setStyle({ weight: 2, fillOpacity: 0.8 });
-  if (layer.bringToFront) layer.bringToFront();
-  const p = layer.feature.properties || {};
-  const title = getFeatureName(p);
-  let content = `<b>${title}</b><br/>`;
-  // Prefecture-level tooltip (derived visits)
-  if (p._layerType === 'prefecture') {
-    const prefName = p.N03_001 || p.name || p.NAME || null;
-    const isVisitedPref = prefName && visitedPrefectures.has(prefName);
-    if (isVisitedPref) content += 'Visited<br/>';
-    else content += 'Not visited<br/>';
-  } else {
-    const id = getFeatureId(p);
-    const visit = (VISITS_DATA && id) ? VISITS_DATA[id] : null;
-    const allDates = getVisitDates(visit);
-    const note = visit ? (visit.note || '') : '';
-    const noteHtml = note ? note.replace(/\n/g, '<br/>') : '';
-    // Apply current year filter when present
-    const yf = (typeof currentYearFilter !== 'undefined') ? currentYearFilter : 'all';
-    const dates = (yf === 'all') ? allDates.slice() : allDates.filter(d => d && d.startsWith(yf));
+const openTooltips = new Set();
+map.on('tooltipopen', e => openTooltips.add(e.tooltip));
+map.on('tooltipclose', e => openTooltips.delete(e.tooltip));
 
-    if (dates.length) {
-      if (dates.length >= 4) {
-        const middleCount = dates.length - 2;
-        content += 'Visited: ' + dates[0] + ', (' + middleCount + ' more), ' + dates[dates.length-1] + '<br/>';
-      } else {
-        content += 'Visited: ' + dates.join(', ') + '<br/>';
-      }
-    } else if (visit && (visit.name || visit.note)) {
-      content += 'Visited<br/>';
-    } else content += 'Not visited<br/>';
-    content += noteHtml;
-  }
-  layer.bindTooltip(content, { permanent: false, direction: 'auto' }).openTooltip();
-} 
+function hide() {
+  if (editor) editor.style.display = 'none';
+  else el('card').hidden = true;
+  for (const tooltip of openTooltips) tooltip.close();
+}
 
-function resetHighlight(e) {
-  const layer = e.target;
-  // Only reset if this is the currently highlighted layer (avoid interfering with rapid movements)
-  if (currentHighlightedLayer === layer) {
-    const p = layer.feature && layer.feature.properties;
-    const cid = p && p._country;
-    if (cid && countryLayers[cid] && countryLayers[cid].resetStyle) {
-      countryLayers[cid].resetStyle(layer);
-    } else {
-      // fallback: attempt to set style based on feature again
-      if (p && p._layerType === 'prefecture') layer.setStyle(stylePrefectureFeature(layer.feature));
-      else layer.setStyle(styleFeature(layer.feature));
-    }
-    layer.closeTooltip();
-    currentHighlightedLayer = null;
+async function json(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw Error(url);
+  return response.json();
+}
+
+async function load(id,file) {
+  const t = await json('geojson/' + file);
+  const geo = t.objects ? topojson.feature(t,Object.values(t.objects)[0]) : t;
+  layers[id] = L.geoJSON(geo,{style,onEachFeature:bind});
+}
+
+function sync() {
+  const street = map.getZoom() >= 13;
+  if (street !== streetView) {
+    streetView = street;
+    for (const layer of Object.values(layers)) layer.setStyle(style);
+  }
+  const fine = included('jp') && (editor || map.getZoom() >= 7);
+  if (fine && !layers.jp && !pending) {
+    pending = load('jp',sources.find(s => s.id === 'jp').file).then(sync, error => {
+      console.error(error);
+      pending = null;
+      alert('日本细边界加载失败，请缩放重试');
+    });
+  }
+  const wanted = {cn:included('cn'), pref:included('jp') && !(fine && layers.jp), jp:fine};
+  for (const [id,layer] of Object.entries(layers)) {
+    if (wanted[id] && !map.hasLayer(layer)) map.addLayer(layer);
+    if (!wanted[id] && map.hasLayer(layer)) { hide(); map.removeLayer(layer); }
   }
 }
 
-function zoomToFeature(e) {
-  map.fitBounds(e.target.getBounds());
+function edit(p) {
+  const id = key(p);
+  const v = visits[id] || {};
+  editor.style.display = 'block';
+  el('panel-title').textContent = title(p);
+  el('field-name').value = v.name || title(p);
+  el('field-dates').value = dates(v).join(',');
+  el('field-note').value = v.note || '';
+  el('save-status').style.display = 'none';
+  el('save').onclick = async () => {
+    const next = {...visits};
+    const list = el('field-dates').value.split(',').map(s => s.trim()).filter(Boolean);
+    const note = el('field-note').value.trim();
+    if (list.length || note) next[id] = {name:el('field-name').value.trim(),dates:list,note};
+    else delete next[id];
+    el('save').disabled = true;
+    try {
+      const res = await fetch('/save-visits',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(next)});
+      if (!res.ok) throw Error();
+      visits = next;
+      refresh();
+      el('save-status').textContent = next[id] ? '已保存' : '已删除';
+      el('save-status').style.display = 'block';
+    } catch { alert('保存失败，请检查本地服务'); }
+    finally { el('save').disabled = false; }
+  };
 }
 
-// Start rendering multi-country geo data
-initStatCounts();
-renderGeo();
+async function init() {
+  [visits,index,sources] = await Promise.all(['data/visits.json','geojson/jp_index.json','geojson/manifest.json'].map(json));
+  await Promise.all([load('cn',sources.find(s => s.id === 'cn').file),editor ? load('jp',sources.find(s => s.id === 'jp').file) : load('pref','jp_prefecture.topojson')]);
+  for (const s of sources) country.add(new Option(s.name,s.id));
+  country.onchange = () => {
+    hide();
+    sync();
+    showStats();
+    map.fitBounds(L.featureGroup(Object.values(layers).filter(l => map.hasLayer(l))).getBounds());
+  };
+  el('close').onclick = hide;
+  if (!editor) {
+    const years = Object.values(visits).flatMap(dates).filter(d => /^\d{4}/.test(d)).map(d => d.slice(0,4));
+    for (const y of [...new Set(years)].sort()) el('yearFilter').add(new Option(y,y));
+    el('yearFilter').onchange = () => { hide(); refresh(); };
+  }
+  refresh();
+  sync();
+  map.on('zoomend',sync);
+}
+init().catch(e => { console.error(e); alert('地图加载失败，请检查构建和网络'); });
