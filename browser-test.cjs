@@ -16,8 +16,9 @@ async function check(browser, editor, dist, standalone=false) {
   let requests = 0;
   try {
     await Promise.race([once(server.stdout,'data'),once(server,'exit').then(()=>{throw Error('Server exited')})]);
-    const page = await browser.newPage();
-    page.on('pageerror',e=>errors.push(e.message));
+    const page = await browser.newPage(standalone ?
+      {viewport:{width:390,height:844},isMobile:true,hasTouch:true} : {});
+    page.on('pageerror',e=>errors.push(e.stack));
     page.on('dialog',async d=>{errors.push(d.message()); await d.dismiss()});
     await page.route('**/*',route=>{
       const u = new URL(route.request().url());
@@ -39,6 +40,7 @@ async function check(browser, editor, dist, standalone=false) {
         const p = layers.zz.getLayers()[0].feature.properties;
         return [key(p),title(p),Object.keys(layers),map.getBounds().contains([.5,.5])];
       }),['zz:007','虚构区',['zz'],true]);
+      await checkCard(page);
       assert.equal(requests,0);
       assert.deepEqual(errors,[]);
       await page.close();
@@ -199,6 +201,48 @@ async function check(browser, editor, dist, standalone=false) {
     fs.rmSync(dist,{recursive:true});
   }
 })();
+
+async function checkCard(page) {
+  for (const [width,height] of [[390,844],[320,568],[844,390]]) {
+    await page.setViewportSize({width,height});
+    let shortLeft;
+    for (const long of [false,true]) {
+      await page.evaluate(long=>{
+        map.invalidateSize({animate:false});
+        map.setView([.5,.5],6,{animate:false});
+        visits['zz:007'].note = long ? '虚构备注'.repeat(200)+'x'.repeat(300) : '';
+        refresh();
+      },long);
+      await page.touchscreen.tap(width/2,height/2);
+      await page.waitForSelector('#card:visible',{timeout:3000});
+      // Rapid taps must not trigger Leaflet's synthetic double-click zoom.
+      await page.touchscreen.tap(width/2,height/2);
+      await page.touchscreen.tap(width/2,height/2);
+      await page.waitForTimeout(350);
+      assert(await page.isVisible('#card'));
+      const metrics = await page.evaluate(()=>{
+        const box = el('card').getBoundingClientRect();
+        const text = el('detail');
+        const top = text.scrollTop;
+        text.scrollTop = text.scrollHeight;
+        return [box.width,box.height,box.left,map.getZoom(),top,text.scrollTop,
+          text.scrollWidth-text.clientWidth,el('close').getBoundingClientRect().bottom <= box.bottom];
+      });
+      const [w,h,left,z,top,scroll,overflow,buttons] = metrics;
+      console.log('card',width,height,long,...metrics);
+      assert(w <= width*.9+1 && h <= height*.34+1 && Math.abs(left-width*.04)<1);
+      assert(z===6 && top===0 && overflow<=1 && buttons);
+      if (!long) shortLeft = left;
+      assert.equal(left,shortLeft);
+      assert.equal(await page.locator('#detail').evaluate(n=>getComputedStyle(n).textAlign),'left');
+      assert(long ? scroll>0 : w<230);
+      await page.tap(long?'#zoom':'#close');
+      assert(await page.isHidden('#card'));
+      if (long) await page.waitForFunction(()=>map.getZoom()>6 && !map._animatingZoom && !map.getContainer().querySelector('.leaflet-zoom-anim'));
+      else assert.equal(await page.evaluate(()=>map.getZoom()),6);
+    }
+  }
+}
 
 // Build a named TopoJSON object without either bundled country.
 async function checkStandalone(browser, tmp) {

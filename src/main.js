@@ -1,7 +1,8 @@
 const el = id => document.getElementById(id);
 const editor = el('editor-panel');
 const country = el(editor ? 'countryFilterEditor' : 'countryFilter');
-const map = L.map('map', {zoomControl:false}).setView([36,115],4);
+const mobile = matchMedia('(pointer: coarse), (max-width: 700px)').matches;
+const map = L.map('map', {zoomControl:false, doubleClickZoom:!!editor || !mobile}).setView([36,115],4);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
   {maxZoom:19, attribution:'© OpenStreetMap'}).addTo(map);
 
@@ -65,9 +66,10 @@ function style(f) {
   };
 }
 
-function details(p) {
+function details(p, card = false) {
   const node = document.createElement('div');
-  node.style.cssText = 'width:max-content;white-space:normal;overflow-wrap:anywhere;max-width:min(360px,75vw);max-height:28vh;overflow:auto';
+  node.style.cssText = 'white-space:normal;overflow-wrap:anywhere';
+  if (!card) node.style.cssText += ';width:max-content;max-width:min(360px,75vw);max-height:28vh;overflow:auto';
   const heading = document.createElement('strong');
   heading.textContent = title(p);
   const visit = active.get(key(p));
@@ -88,10 +90,10 @@ function details(p) {
   return node;
 }
 
-function bind(f, layer) {
+function bindRegion(f, layer) {
   const p = f.properties;
   const zoom = () => map.fitBounds(layer.getBounds(), {maxZoom:14});
-  const mobile = matchMedia('(pointer: coarse), (max-width: 700px)').matches;
+
   if (!mobile) {
     layer.bindTooltip(() => details(p));
     layer.on('mouseover', () => {
@@ -110,7 +112,8 @@ function bind(f, layer) {
       return edit(p);
     }
     if (!mobile) return zoom();
-    el('detail').replaceChildren(details(p));
+    el('detail').replaceChildren(details(p,true));
+    el('detail').scrollTop = 0;
     el('card').hidden = false;
     el('zoom').onclick = () => { hide(); zoom(); };
   });
@@ -156,7 +159,7 @@ async function load(source) {
   const geo = t.objects ? topojson.feature(t,source.object ? t.objects[source.object] : Object.values(t.objects)[0]) : t;
   const features = geo.type === 'FeatureCollection' ? geo.features : [geo];
   if (id !== 'jp' && id !== 'pref') prepareRegions(source,features);
-  layers[id] = L.geoJSON(features,{style,onEachFeature:bind});
+  layers[id] = L.geoJSON(features,{style,onEachFeature:bindRegion});
 }
 
 function sync() {

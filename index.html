@@ -10,7 +10,19 @@
     #controls { position: absolute; top: 8px; left: 8px; right: auto; z-index: 1000; background: rgba(255,255,255,0.9); padding:8px; border-radius:6px }
     /* Hide the attribution flag element (some Leaflet builds add this with a class) */
     .leaflet-attribution-flag { display: none !important; }
-  button {margin-top:10px;padding:10px 20px;border:0;border-radius:8px} #zoom {background:#234860;color:white}
+    #card:not([hidden]) {
+      position:absolute; bottom:max(24px,env(safe-area-inset-bottom)); left:4%; text-align:left;
+      z-index:1100; box-sizing:border-box; width:max-content; max-width:90vw;
+      max-height:34vh; max-height:34dvh; display:flex; flex-direction:column; gap:10px;
+      background:white; padding:16px; border-radius:14px; box-shadow:0 4px 24px #0003;
+    }
+    #detail { min-height:0; overflow:auto; overscroll-behavior:contain; }
+    #card .actions { display:flex; justify-content:flex-start; gap:8px; flex:none; }
+    #card button { min-height:44px; padding:10px 20px; border:0; border-radius:8px; }
+    #zoom { background:#234860; color:white; }
+    @media (max-height:480px) {
+      #card:not([hidden]) { padding:8px 12px; gap:4px; }
+    }
   </style>
 </head>
 <body>
@@ -25,8 +37,9 @@
     </div>
   </div>
   <div id="map"></div>
-  <aside hidden id="card" style="position:absolute;bottom:24px;left:4%;right:4%;z-index:1100;background:white;padding:16px;border-radius:14px;box-shadow:0 4px 24px #0003">
-    <div id="detail"></div><button id="zoom">放大</button> <button id="close">关闭</button>
+  <aside hidden id="card">
+    <div id="detail"></div>
+    <div class="actions"><button id="zoom">放大</button><button id="close">关闭</button></div>
   </aside>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
