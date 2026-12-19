@@ -6,11 +6,13 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
   {maxZoom:19, attribution:'© OpenStreetMap'}).addTo(map);
 
 let visits, index, sources, pending;
-const layers = {};
+const layers = Object.create(null);
 const active = new Map();
 const dates = v => (v.dates || [v.date]).filter(Boolean);
-const key = p => p.N03_007 || p.code || p.N03_001;
-const title = p => p.fullname || p.N03_004 || p.N03_003 || p.N03_001 || p.name;
+const regionKey = Symbol('regionKey');
+const regionName = Symbol('regionName');
+const key = p => p[regionKey] ?? p.N03_007 ?? p.code ?? p.N03_001;
+const title = p => p[regionName] || p.fullname || p.N03_004 || p.N03_003 || p.N03_001 || p.name;
 const included = id => country.value === 'all' || country.value === id;
 
 function formatDates(matching) {
@@ -37,9 +39,16 @@ function showStats() {
   if (editor) return;
   const count = ids => ids.filter(id => active.has(id)).length + '/' + ids.length;
   const rows = [];
-  if (included('cn')) rows.push('中国 · 市级行政区 ' + count(layers.cn.getLayers().map(l => key(l.feature.properties))));
-  if (included('jp')) rows.push('日本 · 都道府县 ' + count([...new Set(Object.values(index))]),
-    '日本 · 市区町村 ' + count(Object.keys(index)));
+  for (const {id,name,unit} of sources) {
+    if (!included(id)) continue;
+    if (id === 'jp') {
+      rows.push(name + ' · 都道府县 ' + count([...new Set(Object.values(index))]),
+        name + ' · 市区町村 ' + count(Object.keys(index)));
+    } else {
+      const ids = layers[id].getLayers().map(l => key(l.feature.properties));
+      rows.push(name + ' · ' + (unit || '行政区') + ' ' + count(ids));
+    }
+  }
   el('stats').textContent = rows.join('\n');
 }
 
@@ -97,7 +106,7 @@ function bind(f, layer) {
   }
   layer.on('click', () => {
     if (editor) {
-      if (!p.code && !p.N03_007) return;
+      if (key(p) == null) return;
       return edit(p);
     }
     if (!mobile) return zoom();
@@ -123,10 +132,31 @@ async function json(url) {
   return response.json();
 }
 
-async function load(id,file) {
+// Keep legacy keys for the two bundled datasets. New regions are scoped by manifest ID.
+function prepareRegions(source, features) {
+  const seen = new Set();
+  for (const f of features) {
+    const p = f.properties = {...f.properties};
+    const label = source.nameField ? p[source.nameField] :
+      p.fullname || p.name || p.NAME || p.NAME_1 || p.NAME_EN || p.Name || p.label;
+    const raw = source.idField ? p[source.idField] :
+      p.code ?? p.id ?? p.ID ?? p.CODE ?? p.CITYCODE ?? p.adcode ?? p.GID_1 ?? f.id ?? label;
+    if (!['string','number'].includes(typeof raw) || !String(raw).trim() || seen.has(String(raw))) {
+      throw Error(source.id + ' 缺少唯一的区域编号，请检查 idField');
+    }
+    seen.add(String(raw));
+    p[regionKey] = source.id === 'cn' ? String(raw) : source.id + ':' + raw;
+    p[regionName] = String(label || raw);
+  }
+}
+
+async function load(source) {
+  const {id,file} = source;
   const t = await json('geojson/' + file);
-  const geo = t.objects ? topojson.feature(t,Object.values(t.objects)[0]) : t;
-  layers[id] = L.geoJSON(geo,{style,onEachFeature:bind});
+  const geo = t.objects ? topojson.feature(t,source.object ? t.objects[source.object] : Object.values(t.objects)[0]) : t;
+  const features = geo.type === 'FeatureCollection' ? geo.features : [geo];
+  if (id !== 'jp' && id !== 'pref') prepareRegions(source,features);
+  layers[id] = L.geoJSON(features,{style,onEachFeature:bind});
 }
 
 function sync() {
@@ -135,18 +165,23 @@ function sync() {
     streetView = street;
     for (const layer of Object.values(layers)) layer.setStyle(style);
   }
-  const fine = included('jp') && (editor || map.getZoom() >= 7);
+  const japan = sources.find(s => s.id === 'jp');
+  const fine = japan && included('jp') && (editor || map.getZoom() >= 7);
   if (fine && !layers.jp && !pending) {
-    pending = load('jp',sources.find(s => s.id === 'jp').file).then(sync, error => {
+    pending = load(japan).then(sync, error => {
       console.error(error);
       pending = null;
       alert('日本细边界加载失败，请缩放重试');
     });
   }
-  const wanted = {cn:included('cn'), pref:included('jp') && !(fine && layers.jp), jp:fine};
+  const wanted = new Set(sources.filter(s => included(s.id)).map(s => s.id));
+  if (wanted.has('jp') && !(fine && layers.jp)) {
+    wanted.delete('jp');
+    wanted.add('pref');
+  }
   for (const [id,layer] of Object.entries(layers)) {
-    if (wanted[id] && !map.hasLayer(layer)) map.addLayer(layer);
-    if (!wanted[id] && map.hasLayer(layer)) { hide(); map.removeLayer(layer); }
+    if (wanted.has(id) && !map.hasLayer(layer)) map.addLayer(layer);
+    if (!wanted.has(id) && map.hasLayer(layer)) { hide(); map.removeLayer(layer); }
   }
 }
 
@@ -178,15 +213,28 @@ function edit(p) {
   };
 }
 
+function fitVisible() {
+  const bounds = L.latLngBounds([]);
+  for (const layer of Object.values(layers)) {
+    if (map.hasLayer(layer)) bounds.extend(layer.getBounds());
+  }
+  if (bounds.isValid()) map.fitBounds(bounds, {maxZoom:14,animate:false});
+}
+
 async function init() {
-  [visits,index,sources] = await Promise.all(['data/visits.json','geojson/jp_index.json','geojson/manifest.json'].map(json));
-  await Promise.all([load('cn',sources.find(s => s.id === 'cn').file),editor ? load('jp',sources.find(s => s.id === 'jp').file) : load('pref','jp_prefecture.topojson')]);
+  [visits,sources] = await Promise.all(['data/visits.json','geojson/manifest.json'].map(json));
+  index = {};
+  await Promise.all(sources.map(async source => {
+    if (source.id !== 'jp') return load(source);
+    [index] = await Promise.all([json('geojson/jp_index.json'),
+      load(editor ? source : {id:'pref',file:'jp_prefecture.topojson'})]);
+  }));
   for (const s of sources) country.add(new Option(s.name,s.id));
   country.onchange = () => {
     hide();
     sync();
     showStats();
-    map.fitBounds(L.featureGroup(Object.values(layers).filter(l => map.hasLayer(l))).getBounds());
+    fitVisible();
   };
   el('close').onclick = hide;
   if (!editor) {
@@ -197,5 +245,6 @@ async function init() {
   refresh();
   sync();
   map.on('zoomend',sync);
+  if (sources.some(s => !['cn','jp'].includes(s.id))) fitVisible();
 }
 init().catch(e => { console.error(e); alert('地图加载失败，请检查构建和网络'); });

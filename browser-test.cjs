@@ -4,11 +4,14 @@ const {spawn} = require('node:child_process');
 const {once} = require('node:events');
 const path = require('node:path');
 
-async function check(browser, editor) {
+const fs = require('node:fs');
+const {source,fixture} = require('./test.cjs');
+
+async function check(browser, editor, dist, standalone=false) {
   const root = process.env.TEST_ENGINE || process.cwd();
   const port = '39873';
   const server = spawn(process.execPath, [path.join(root,'scripts/editor_server.js'), ...(editor ? [] : ['--preview'])],
-    {env:{...process.env,PORT:port},windowsHide:true});
+    {env:{...process.env,PORT:port,MAP_DIST:dist,MAP_VISITS:path.join(dist,'data/visits.json')},windowsHide:true});
   const errors = [];
   let requests = 0;
   try {
@@ -24,11 +27,23 @@ async function check(browser, editor) {
         return route.fulfill({path:require.resolve(file)});
       }
       if (u.hostname !== '127.0.0.1') return route.abort();
-      if (u.pathname.endsWith('visits.json')) return route.fulfill({json:{'310101':{dates:['2098-03']},'27100':{dates:['2099'],note:'架空のテスト記録'.repeat(200)}}});
+
       if (u.pathname.includes('jp_municipalities')) requests++;
       return route.continue();
     });
     await page.goto('http://127.0.0.1:'+port);
+    if (standalone) {
+      await page.waitForFunction(()=>typeof layers!=='undefined' && layers.zz && map.hasLayer(layers.zz));
+      assert.equal(await page.textContent('#stats'),'示例国 · 示范区 1/1');
+      assert.deepEqual(await page.evaluate(()=>{
+        const p = layers.zz.getLayers()[0].feature.properties;
+        return [key(p),title(p),Object.keys(layers),map.getBounds().contains([.5,.5])];
+      }),['zz:007','虚构区',['zz'],true]);
+      assert.equal(requests,0);
+      assert.deepEqual(errors,[]);
+      await page.close();
+      return;
+    }
     await page.waitForFunction(()=>typeof layers!=='undefined' && layers.cn && map.hasLayer(layers.cn),null,{timeout:5000});
     const measure = (id,name)=>page.evaluate(([id,name])=>{
       const layer = layers[id].getLayers().find(l=>title(l.feature.properties)===name);
@@ -102,6 +117,8 @@ async function check(browser, editor) {
     assert(short[0]>=36 && short[1]<60);
     // Keep the real pointer over central Osaka throughout the zoom changes.
     await page.evaluate(()=>map.setView([34.69,135.50],12,{animate:false}));
+    await page.waitForFunction(()=>document.elementFromPoint(640,360) ===
+      layers.jp.getLayers().find(l=>l.feature.properties.N03_007==='27100').getElement(),null,{timeout:4000});
     await page.mouse.move(640,360);
     for (const z of [12,13,14,12,13]) {
       const result = await page.evaluate(z=>{
@@ -128,11 +145,81 @@ async function check(browser, editor) {
     await page.locator('.leaflet-tooltip').first().waitFor({state:'detached',timeout:2000});
     if (!editor) await page.selectOption('#yearFilter','2099');
     assert.deepEqual(errors,[]);
+    const filter = editor ? '#countryFilterEditor' : '#countryFilter';
+    assert.equal(await page.evaluate(()=>map.hasLayer(layers.zz)),false);
+    await page.selectOption(filter,'zz');
+    await page.waitForFunction(()=>map.getBounds().contains([.5,.5]) && map.getZoom() >= 7);
+    assert.deepEqual(await page.evaluate(()=>Object.keys(layers).filter(k=>map.hasLayer(layers[k]))),['zz']);
+    if (editor) {
+      await page.evaluate(()=>layers.zz.getLayers()[0].fire('click'));
+      assert.equal(await page.inputValue('#field-dates'),'');
+      await page.fill('#field-dates','2098-05');
+      await page.fill('#field-note','fictional region');
+      await page.click('#save');
+      await page.waitForSelector('#save-status:visible');
+      const saved = JSON.parse(fs.readFileSync(path.join(dist,'data/visits.json')));
+      assert.equal(saved['zz:27100'].note,'fictional region');
+      assert.equal(saved['27100'].dates[0],'2099');
+      await page.reload();
+      await page.waitForFunction(()=>typeof layers!=='undefined' && layers.zz && map.hasLayer(layers.zz));
+      await page.evaluate(()=>layers.zz.getLayers()[0].fire('click'));
+      assert.equal(await page.inputValue('#field-note'),'fictional region');
+    } else {
+      assert.equal(await page.textContent('#stats'),'示例国 · 示范区 0/2');
+      await page.selectOption('#yearFilter','2098');
+      assert.equal(await page.textContent('#stats'),'示例国 · 示范区 1/2');
+      assert.deepEqual(await page.evaluate(()=>layers.zz.getLayers().map(l=>l.options.fillOpacity)),[.6,.12]);
+      await page.selectOption(filter,'all');
+      await page.waitForFunction(()=>map.getZoom()<7 && map.hasLayer(layers.pref));
+      assert(await page.evaluate(()=>map.hasLayer(layers.cn) && map.hasLayer(layers.zz)));
+    }
+    assert.deepEqual(errors,[]);
     await page.close();
   } finally {if (server.exitCode === null) {server.kill(); await once(server,'exit')}}
 }
 (async()=>{
   const browser = await chromium.launch({channel:'chrome'});
-  try {await check(browser,false); await check(browser,true)}
-  finally {await browser.close()}
+  const dist = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'map-test-'));
+  try {
+    for (const file of ['geojson','index.html','src']) {
+      fs.cpSync(path.join('dist',file),path.join(dist,file),{recursive:true});
+    }
+    const manifest = path.join(dist,'geojson/manifest.json');
+    fs.writeFileSync(manifest,JSON.stringify([...JSON.parse(fs.readFileSync(manifest)),source]));
+    fs.writeFileSync(path.join(dist,'geojson',source.file),JSON.stringify(fixture));
+    fs.mkdirSync(path.join(dist,'data'));
+    fs.writeFileSync(path.join(dist,'data/visits.json'),JSON.stringify({
+      '310101':{dates:['2098-03']},'27100':{dates:['2099'],note:'架空のテスト記録'.repeat(200)}
+    }));
+    await checkStandalone(browser,dist);
+    await check(browser,true,dist);
+    await check(browser,false,dist);
+  } finally {
+    await browser.close();
+    fs.rmSync(dist,{recursive:true});
+  }
 })();
+
+// Build a named TopoJSON object without either bundled country.
+async function checkStandalone(browser, tmp) {
+  const root = path.join(tmp,'standalone');
+  const dist = path.join(root,'dist');
+  for (const file of ['build.js','index.html','src/main.js']) {
+    fs.cpSync(file,path.join(root,file));
+  }
+  const geo = path.join(root,'geojson');
+  fs.mkdirSync(geo);
+  const spec = {...source,file:'fixture.topojson',object:'zones',idField:'district_id',nameField:'district_name'};
+  fs.writeFileSync(path.join(geo,'manifest.json'),JSON.stringify([spec]));
+  fs.writeFileSync(path.join(geo,spec.file),JSON.stringify({
+    type:'Topology',arcs:[fixture.features[0].geometry.coordinates[0]],
+    objects:{unused:{type:'GeometryCollection',geometries:[]},zones:{type:'GeometryCollection',
+      geometries:[{type:'Polygon',arcs:[[0]],properties:{district_id:'007',district_name:'虚构区'}}]}}
+  }));
+  const data = path.join(root,'visits.json');
+  fs.writeFileSync(data,JSON.stringify({'zz:007':{dates:['2099-01']}}));
+  require('node:child_process').execFileSync(process.execPath,[path.join(root,'build.js')],
+    {env:{...process.env,MAP_DIST:dist,MAP_VISITS:data}});
+  assert(!fs.existsSync(path.join(dist,'geojson/jp_index.json')));
+  await check(browser,false,dist,true);
+}

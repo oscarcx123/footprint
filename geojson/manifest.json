@@ -1,4 +1,13 @@
 [
-  {"id": "cn", "name": "中国", "file": "cn_municipalities.topojson"},
-  {"id": "jp", "name": "日本", "file": "jp_municipalities.topojson"}
+  {
+    "id": "cn",
+    "name": "中国",
+    "file": "cn_municipalities.topojson",
+    "unit": "市级行政区"
+  },
+  {
+    "id": "jp",
+    "name": "日本",
+    "file": "jp_municipalities.topojson"
+  }
 ]
