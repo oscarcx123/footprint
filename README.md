@@ -54,6 +54,29 @@ npm run editor 启动本地编辑器，访问 http://127.0.0.1:3000/editor.html 
 * `dates`：数组，记录多次访问；年份筛选会匹配 `YYYY` 前缀
 * `note`：支持换行（`\n`），会在 tooltip 中换行显示
 
+## 注意事项
+
+GeoJSON / TopoJSON 数据来源：
+* [topojson/s0010/designated_city](https://github.com/smartnews-smri/japan-topography/blob/main/data/municipality/topojson/s0010/N03-21_210101_designated_city.json)
+* [GEOJSON 中国地图数据集 V1.6.3](https://geojson.cn/data/atlas/china)
+
+仓库中包含对 [Japan Topography TopoJSON](https://github.com/smartnews-smri/japan-topography) 的定制修改：
+* 把东京23区合并为一个整体（mapshaper -dissolve）
+* 移除特定争议岛屿的数据
+* 移除四个所属未定地
+* 都道府県（mapshaper simplify = 20%）
+* 市区町村（mapshaper simplify = 70%）
+
+仓库中包含对 [GEOJSON 中国地图数据集 V1.6.3](https://geojson.cn/data/atlas/china) 的定制修改：
+* 把直辖市和港澳地区分别从区级精度合并为市级（mapshaper -dissolve）
+* 地级市（mapshaper simplify = 20%）
+
+未经 mapshaper simplify 处理的 TopoJSON 文件存放在 topojson_source 文件夹下，如有需要可自取。
+
+**这些修改仅用于优化加载性能，并提升足迹记录与可视化的便利性。本仓库不保证数据的完整性、精度或与上游项目的同步更新情况，也不对地图的正确性或现实适用性作出保证。**
+
+**在公共展示、法律、行政、政策分析或其他敏感场景中使用前，请自行评估、核验并根据需要进行调整。**
+
 ## 更新记录
 
 ### 2026.08.09 V1.4.0
