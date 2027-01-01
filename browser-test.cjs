@@ -47,10 +47,11 @@ async function check(browser, editor, dist, standalone=false) {
       return;
     }
     await page.waitForFunction(()=>typeof layers!=='undefined' && layers.cn && map.hasLayer(layers.cn),null,{timeout:5000});
+    await checkDrag(page);
     const measure = (id,name)=>page.evaluate(([id,name])=>{
       const layer = layers[id].getLayers().find(l=>title(l.feature.properties)===name);
-      layer.openTooltip();
-      const n = layer.getTooltip().getElement().firstChild;
+      layer.fire('mouseover');
+      const n = document.querySelector('.leaflet-tooltip').firstChild;
       const heading = n.querySelector('strong');
       const body = n.querySelector('span');
       if (id === 'pref' && n.textContent !== name+'\n'+(name==='大阪府'?'已走过':'待探索')) {
@@ -74,7 +75,7 @@ async function check(browser, editor, dist, standalone=false) {
         throw Error('Unexpected tooltip layout or weights: '+weights);
       }
       const result = [n.clientWidth,n.clientHeight,n.scrollWidth];
-      layer.closeTooltip();
+      layer.fire('mouseout');
       return result;
     },[id,name]);
     // Pick unvisited controls from the boundaries, without extra visit fixtures.
@@ -93,7 +94,6 @@ async function check(browser, editor, dist, standalone=false) {
     }
     const palette = await page.evaluate(()=>{
       const layer = layers.cn.getLayers().find(l=>!active.has(key(l.feature.properties)));
-      layer.openTooltip();
       return [layer.options.color,layer.options.fillOpacity];
     });
     assert.deepEqual(palette,['#3388ff',.12]);
@@ -142,7 +142,7 @@ async function check(browser, editor, dist, standalone=false) {
     await page.evaluate(()=>map.setZoom(12,{animate:false}));
     assert.equal(await page.evaluate(()=>layers.jp.getLayers().find(l=>l.feature.properties.N03_007==='27100').options.fillOpacity),.6);
     assert.equal(requests,1);
-    await page.evaluate(()=>layers.cn.getLayers()[0].openTooltip());
+    await page.evaluate(()=>layers.cn.getLayers()[0].fire('mouseover'));
     await page.selectOption(editor?'#countryFilterEditor':'#countryFilter','cn');
     await page.locator('.leaflet-tooltip').first().waitFor({state:'detached',timeout:2000});
     if (!editor) await page.selectOption('#yearFilter','2099');
@@ -201,6 +201,36 @@ async function check(browser, editor, dist, standalone=false) {
     fs.rmSync(dist,{recursive:true});
   }
 })();
+
+async function checkDrag(page) {
+  await page.evaluate(async()=>{
+    map.setView([34.69,135.50],9,{animate:false});
+    await pending;
+    map.options.inertia=false;
+  });
+  const state = () => page.evaluate(()=>[
+    [...document.querySelectorAll('.leaflet-tooltip')].filter(n=>+getComputedStyle(n).opacity>0).length,
+    layers.jp.getLayers().filter(l=>l.options.weight===2).length
+  ]);
+  const counts=[];
+  for (const dx of [230,-230,190,-190]) {
+    await page.mouse.move(640,360);
+    await page.mouse.down();
+    await page.mouse.move(640+dx,360,{steps:4});
+    await page.waitForTimeout(250);
+    counts.push(await state());
+    await page.mouse.up();
+    await page.mouse.move(641,360);
+    await page.waitForTimeout(250);
+    counts.push(await state());
+  }
+  console.log('Drag and hover',JSON.stringify(counts));
+  for (const [i,pair] of counts.entries()) assert.deepEqual(pair,i%2 ? [1,1] : [0,0]);
+  await page.mouse.move(10,10);
+  await page.evaluate(()=>{map.options.inertia=true; map.setView([36,115],4,{animate:false})});
+  await page.waitForTimeout(250);
+  assert.deepEqual(await state(),[0,0]);
+}
 
 async function checkCard(page) {
   for (const [width,height] of [[390,844],[320,568],[844,390]]) {

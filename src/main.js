@@ -57,7 +57,7 @@ let streetView = map.getZoom() >= 13;
 let hovered;
 function style(f) {
   const visited = active.has(key(f.properties));
-  const over = hovered === f;
+  const over = hovered?.feature === f;
   return {
     color:visited ? '#d9534f' : '#3388ff',
     weight:over ? 2 : 1,
@@ -95,15 +95,15 @@ function bindRegion(f, layer) {
   const zoom = () => map.fitBounds(layer.getBounds(), {maxZoom:14});
 
   if (!mobile) {
-    layer.bindTooltip(() => details(p));
-    layer.on('mouseover', () => {
-      hovered = f;
+    layer.on('mouseover mousemove', () => {
+      if (dragging || hovered === layer) return;
+      clearHover();
+      hovered = layer;
       layer.setStyle(style(f));
+      tooltip.setContent(details(p)).setLatLng(layer.getCenter()).openOn(map);
     });
     layer.on('mouseout remove', () => {
-      if (hovered !== f) return;
-      hovered = null;
-      layer.setStyle(style(f));
+      if (hovered === layer) clearHover();
     });
   }
   layer.on('click', () => {
@@ -119,14 +119,32 @@ function bindRegion(f, layer) {
   });
 }
 
-const openTooltips = new Set();
-map.on('tooltipopen', e => openTooltips.add(e.tooltip));
-map.on('tooltipclose', e => openTooltips.delete(e.tooltip));
+// Leaflet's bindTooltip queues one moveend callback per crossed polygon
+// during a drag. Drive a single tooltip directly instead.
+const tooltip = mobile ? null : L.tooltip();
+let dragging = false;
+
+function clearHover() {
+  if (!hovered) return;
+  const previous = hovered;
+  hovered = null;
+  tooltip.close();
+  previous.setStyle(style(previous.feature));
+}
+
+if (!mobile) {
+  map.on('dragstart', () => {
+    dragging = true;
+    clearHover();
+  });
+  map.on('dragend', () => { dragging = false; });
+  map.getContainer().addEventListener('mouseleave', clearHover);
+}
 
 function hide() {
   if (editor) editor.style.display = 'none';
   else el('card').hidden = true;
-  for (const tooltip of openTooltips) tooltip.close();
+  clearHover();
 }
 
 async function json(url) {
